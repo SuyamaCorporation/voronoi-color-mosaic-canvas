@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ボロノイ図 カラーモザイク</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { background: #0a0a0f; color: #e0e0ee; }
+  canvas { cursor: crosshair; }
+  input[type=range] { accent-color: #10b981; }
+  select { background: #0f1a0f; color: #d0eedd; border: 1px solid #1a3a1a; border-radius: 0.375rem; padding: 0.25rem 0.5rem; }
+  .lbl { font-size: 0.75rem; color: #80b090; }
+  .val { font-size: 0.8rem; color: #a0d0b0; font-weight: bold; min-width: 3rem; text-align: right; }
+</style>
+</head>
+<body class="min-h-screen flex flex-col items-center p-4">
+  <h1 class="text-2xl font-bold mt-2 mb-1 text-emerald-300">ボロノイ図 カラーモザイク</h1>
+  <p class="text-xs text-emerald-500 mb-3">Lloyd緩和で均一なモザイクを生成 — キャンバスをクリックで点を追加</p>
+
+  <div class="flex flex-col lg:flex-row gap-4 w-full max-w-5xl">
+    <canvas id="canvas" width="620" height="520"
+      class="rounded-xl border border-emerald-900 shadow-2xl flex-shrink-0"
+      aria-label="ボロノイ図描画キャンバス"
+      style="background:#0a0a0f;max-width:100%;"></canvas>
+
+    <div class="flex flex-col gap-3 min-w-[210px] w-full lg:w-52">
+      <div class="bg-emerald-950 bg-opacity-50 rounded-lg p-3">
+        <div class="flex justify-between mb-1"><span class="lbl">点の数</span><span class="val" id="valN">60</span></div>
+        <input type="range" id="sliderN" min="5" max="200" step="1" value="60" class="w-full" aria-label="点の数">
+      </div>
+      <div class="bg-emerald-950 bg-opacity-50 rounded-lg p-3">
+        <div class="flex justify-between mb-1"><span class="lbl">カラーパレット</span></div>
+        <select id="palette" class="w-full" aria-label="カラーパレット">
+          <option value="rainbow">虹（レインボー）</option>
+          <option value="sunset">夕焼け（サンセット）</option>
+          <option value="ocean">海（オーシャン）</option>
+          <option value="monochrome">モノクローム</option>
+          <option value="pastel">パステル</option>
+        </select>
+      </div>
+
+      <button id="regenBtn"
+        class="bg-emerald-700 hover:bg-emerald-600 text-white font-bold py-2 px-4 rounded-lg transition-colors"
+        aria-label="ランダム再生成">ランダム再生成</button>
+      <button id="relaxBtn"
+        class="bg-teal-700 hover:bg-teal-600 text-white font-bold py-2 px-4 rounded-lg transition-colors"
+        aria-label="Lloyd緩和1ステップ">Relax（1ステップ）</button>
+      <button id="autoRelaxBtn"
+        class="bg-cyan-700 hover:bg-cyan-600 text-white font-bold py-2 px-4 rounded-lg transition-colors"
+        aria-label="自動緩和">自動 Relax: OFF</button>
+
+      <div class="bg-emerald-950 bg-opacity-30 rounded-lg p-3 text-xs text-emerald-300 leading-relaxed">
+        <div>セル数: <span id="cellCount">0</span></div>
+        <div>Relax回数: <span id="relaxCount">0</span></div>
+        <div class="mt-2 text-emerald-500">クリックで点を追加</div>
+        <div class="text-emerald-600">Lloyd緩和で均一化</div>
+      </div>
+    </div>
+  </div>
+
+<script>
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+
+let N = 60;
+let points = [];
+let autoRelax = false;
+let autoId = null;
+let relaxCount = 0;
+let palette = 'rainbow';
+
+// ─── Color palettes ──────────────────────────────────────────────────────────
+const PALETTES = {
+  rainbow: i => `hsl(${(i * 137.5) % 360},75%,55%)`,
+  sunset:  i => { const h = [0,20,35,50,15,5,45][i%7]; return `hsl(${h},85%,${50+i%20}%)`; },
+  ocean:   i => `hsl(${190 + (i*23)%60},70%,${40+i%25}%)`,
+  monochrome: i => { const l = 20 + (i * 11) % 55; return `hsl(220,10%,${l}%)`; },
+  pastel:  i => `hsl(${(i * 137.5) % 360},60%,78%)`,
+};
+
+// ─── Voronoi (pixel-based for correctness) ──────────────────────────────────
+function voronoiPixels() {
+  const imageData = ctx.createImageData(W, H);
+  const data = imageData.data;
+  const colorCache = points.map((_, i) => parseHex(PALETTES[palette](i)));
+  const cellPixels = Array.from({length: points.length}, () => ({sx:0,sy:0,count:0}));
+
+  for (let py = 0; py < H; py++) {
+    for (let px = 0; px < W; px++) {
+      let minDist = Infinity, minIdx = 0;
+      for (let i = 0; i < points.length; i++) {
+        const dx = px - points[i][0], dy = py - points[i][1];
+        const d = dx*dx + dy*dy;
+        if (d < minDist) { minDist = d; minIdx = i; }
+      }
+      const idx = (py * W + px) * 4;
+      const [r,g,b] = colorCache[minIdx];
+      data[idx]   = r;
+      data[idx+1] = g;
+      data[idx+2] = b;
+      data[idx+3] = 255;
+      cellPixels[minIdx].sx += px;
+      cellPixels[minIdx].sy += py;
+      cellPixels[minIdx].count++;
+    }
+  }
+  ctx.putImageData(imageData, 0, 0);
+  return cellPixels;
+}
+
+function parseHex(cssColor) {
+  // Parse hsl string to rgb
+  const tmp = document.createElement('canvas');
+  tmp.width = tmp.height = 1;
+  const tc = tmp.getContext('2d');
+  tc.fillStyle = cssColor;
+  tc.fillRect(0,0,1,1);
+  const d = tc.getImageData(0,0,1,1).data;
+  return [d[0],d[1],d[2]];
+}
+
+function drawPoints() {
+  for (let i = 0; i < points.length; i++) {
+    ctx.beginPath();
+    ctx.arc(points[i][0], points[i][1], 3, 0, Math.PI*2);
+    ctx.fillStyle = 'rgba(255,255,255,0.85)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(0,0,0,0.5)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  }
+}
+
+function drawEdges() {
+  // Draw Voronoi edges using thin border re-scan
+  // (edges already shown by color boundaries in pixel fill)
+  // Draw a subtle grid pass to highlight edges
+  const imageData = ctx.getImageData(0,0,W,H);
+  const data = imageData.data;
+  for (let py = 1; py < H-1; py++) {
+    for (let px = 1; px < W-1; px++) {
+      const i = (py*W+px)*4;
+      const ir = (py*W+px+1)*4;
+      const id = ((py+1)*W+px)*4;
+      if (Math.abs(data[i]-data[ir])>20||Math.abs(data[i+1]-data[ir+1])>20 ||
+          Math.abs(data[i]-data[id])>20||Math.abs(data[i+1]-data[id+1])>20) {
+        data[i]=data[i+1]=data[i+2]=20; data[i+3]=200;
+      }
+    }
+  }
+  ctx.putImageData(imageData, 0, 0);
+}
+
+function render() {
+  const cellPixels = voronoiPixels();
+  drawEdges();
+  drawPoints();
+  document.getElementById('cellCount').textContent = points.length;
+}
+
+// ─── Lloyd's relaxation ──────────────────────────────────────────────────────
+function lloydRelax() {
+  const assignments = new Array(points.length).fill(null).map(()=>({sx:0,sy:0,n:0}));
+  for (let py = 0; py < H; py++) {
+    for (let px = 0; px < W; px++) {
+      let minD = Infinity, mi = 0;
+      for (let i = 0; i < points.length; i++) {
+        const dx=px-points[i][0], dy=py-points[i][1];
+        const d=dx*dx+dy*dy;
+        if(d<minD){minD=d;mi=i;}
+      }
+      assignments[mi].sx += px;
+      assignments[mi].sy += py;
+      assignments[mi].n++;
+    }
+  }
+  for (let i = 0; i < points.length; i++) {
+    if (assignments[i].n > 0) {
+      points[i] = [assignments[i].sx/assignments[i].n, assignments[i].sy/assignments[i].n];
+    }
+  }
+  relaxCount++;
+  document.getElementById('relaxCount').textContent = relaxCount;
+  render();
+}
+
+function randomPoints(n) {
+  points = Array.from({length: n}, () => [Math.random()*W, Math.random()*H]);
+  relaxCount = 0;
+  document.getElementById('relaxCount').textContent = 0;
+}
+
+// ─── Controls ────────────────────────────────────────────────────────────────
+document.getElementById('sliderN').addEventListener('input', e => {
+  N = parseInt(e.target.value);
+  document.getElementById('valN').textContent = N;
+  randomPoints(N);
+  render();
+});
+document.getElementById('palette').addEventListener('change', e => {
+  palette = e.target.value;
+  render();
+});
+document.getElementById('regenBtn').addEventListener('click', () => {
+  randomPoints(N);
+  render();
+});
+document.getElementById('relaxBtn').addEventListener('click', lloydRelax);
+document.getElementById('autoRelaxBtn').addEventListener('click', () => {
+  autoRelax = !autoRelax;
+  document.getElementById('autoRelaxBtn').textContent = `自動 Relax: ${autoRelax?'ON':'OFF'}`;
+  if (autoRelax) {
+    function loop() {
+      if (!autoRelax) return;
+      lloydRelax();
+      autoId = setTimeout(loop, 80);
+    }
+    loop();
+  } else {
+    clearTimeout(autoId);
+  }
+});
+
+canvas.addEventListener('click', e => {
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = W / rect.width, scaleY = H / rect.height;
+  points.push([(e.clientX-rect.left)*scaleX, (e.clientY-rect.top)*scaleY]);
+  document.getElementById('valN').textContent = points.length;
+  document.getElementById('sliderN').value = Math.min(points.length, 200);
+  render();
+});
+
+// Init
+randomPoints(N);
+render();
+</script>
+</body>
+</html>
